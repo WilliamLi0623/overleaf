@@ -50,6 +50,9 @@ jobs:
     env:
       UPSTREAM_SHA: ${{ needs.discover.outputs.sha }}
       BUILD_TIMESTAMP: ${{ needs.discover.outputs.timestamp }}
+      # Keep dependency build diagnostics in the Actions log instead of only
+      # writing them to Yarn's temporary pack.log.
+      YARN_ENABLE_INLINE_BUILDS: "true"
     steps:
       - name: Require GitHub-hosted native ARM64
         shell: bash
@@ -111,6 +114,7 @@ jobs:
           file: server-ce/Dockerfile-base
           platforms: linux/arm64
           push: true
+          progress: plain
           tags: ${{ env.IMAGE_BASE }}:${{ steps.tag.outputs.release_tag }}
           labels: |
             org.opencontainers.image.revision=${{ needs.discover.outputs.sha }}
