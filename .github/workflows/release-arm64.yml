@@ -85,7 +85,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "${RUNNER_ARCH:-}" == "ARM64" ]] || { echo "GitHub ARM64 hosted runner unavailable or misconfigured (RUNNER_ARCH=${RUNNER_ARCH:-unset}); refusing self-hosted runner fallback." >&2; exit 1; }
-          grep -qi '^aarch64\|^arm64' /proc/cpuinfo || { echo "Runner does not expose an ARM64 CPU; refusing QEMU emulation fallback." >&2; exit 1; }
+          machine_arch="$(uname -m)"
+          [[ "$machine_arch" == "aarch64" || "$machine_arch" == "arm64" ]] || {
+            echo "Runner kernel architecture is $machine_arch, not ARM64; refusing QEMU emulation fallback." >&2
+            exit 1
+          }
       - name: Check out exact upstream official release tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
