@@ -1,6 +1,6 @@
 # Unofficial ARM64 releases
 
-This fork publishes an automated, hourly ARM64 build of the upstream Overleaf Community Edition source. The workflow is `.github/workflows/upstream-sync-arm64-release.yml`.
+This fork publishes an automated, hourly ARM64 build of the upstream Overleaf Community Edition source. The workflow is `.github/workflows/release-arm64.yml`.
 
 ## Runner and trust boundary
 

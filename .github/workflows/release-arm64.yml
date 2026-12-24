@@ -1,4 +1,4 @@
-name: Hourly upstream ARM64 release
+name: Upstream ARM64 release
 
 on:
   schedule:
@@ -29,6 +29,7 @@ jobs:
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
       version: ${{ steps.resolve.outputs.version }}
+      release_version: ${{ steps.resolve.outputs.release_version }}
       default_branch: ${{ steps.repo.outputs.default_branch }}
     steps:
       - name: Resolve trusted upstream commit
@@ -50,9 +51,12 @@ jobs:
           if [[ -z "$version" ]]; then
             version="sha-${sha:0:12}"
           fi
+          release_version="${version#v}"
+          [[ -n "$release_version" && "$release_version" != v* ]] || { echo "Unable to normalize upstream version: $version" >&2; exit 1; }
           {
             echo "sha=$sha"
             echo "version=$version"
+            echo "release_version=$release_version"
           } >> "$GITHUB_OUTPUT"
       - name: Read repository default branch
         id: repo
@@ -71,7 +75,8 @@ jobs:
     env:
       UPSTREAM_SHA: ${{ needs.discover.outputs.sha }}
       UPSTREAM_VERSION: ${{ needs.discover.outputs.version }}
-      RELEASE_TAG: v${{ needs.discover.outputs.version }}-arm64
+      RELEASE_VERSION: ${{ needs.discover.outputs.release_version }}
+      RELEASE_TAG: v${{ needs.discover.outputs.release_version }}-arm64
       IMAGE_BASE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork-base
       IMAGE_CE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork
     steps:

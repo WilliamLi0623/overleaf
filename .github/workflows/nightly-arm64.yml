@@ -1,0 +1,198 @@
+name: Hourly upstream ARM64 nightly
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-arm64-nightly
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: overleaf/overleaf
+  UPSTREAM_REF: main
+  IMAGE_BASE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork-base
+  IMAGE_CE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork
+
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      timestamp: ${{ steps.resolve.outputs.timestamp }}
+    steps:
+      - name: Resolve exact upstream default-branch commit
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git ls-remote "https://github.com/${UPSTREAM_REPOSITORY}.git" "refs/heads/${UPSTREAM_REF}" | cut -f1)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Unable to resolve a full upstream SHA" >&2; exit 1; }
+          timestamp="$(date -u +%Y%m%d-%H%M)"
+          {
+            printf 'sha=%s\n' "$sha"
+            printf 'timestamp=%s\n' "$timestamp"
+          } >> "$GITHUB_OUTPUT"
+
+  build-test-publish:
+    needs: discover
+    # This is deliberately a GitHub-hosted ARM64 label: there is no fallback.
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+      packages: write
+    env:
+      UPSTREAM_SHA: ${{ needs.discover.outputs.sha }}
+      BUILD_TIMESTAMP: ${{ needs.discover.outputs.timestamp }}
+    steps:
+      - name: Require GitHub-hosted native ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${RUNNER_ARCH:-}" == "ARM64" ]] || { echo "GitHub ARM64 hosted runner unavailable or misconfigured; refusing self-hosted fallback." >&2; exit 1; }
+          grep -Eqi '^(aarch64|arm64)' /proc/cpuinfo || { echo "Runner is not ARM64; refusing QEMU fallback." >&2; exit 1; }
+
+      - name: Check out exact upstream commit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPOSITORY }}
+          ref: ${{ needs.discover.outputs.sha }}
+          fetch-depth: 1
+
+      - name: Set immutable nightly tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_TIMESTAMP" =~ ^[0-9]{8}-[0-9]{4}$ ]]
+          [[ "$UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf 'release_tag=nightly-%s-%s\n' "$BUILD_TIMESTAMP" "${UPSTREAM_SHA:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to fork-owned GHCR namespace
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to replace an existing nightly image or release
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if docker manifest inspect "${IMAGE_CE}:${RELEASE_TAG}" >/dev/null 2>&1 || docker manifest inspect "${IMAGE_BASE}:${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "An immutable nightly image already exists: ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already exists: ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+
+      - name: Build and publish source-derived base image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server-ce/Dockerfile-base
+          platforms: linux/arm64
+          push: true
+          tags: ${{ env.IMAGE_BASE }}:${{ steps.tag.outputs.release_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.discover.outputs.sha }}
+            org.opencontainers.image.source=https://github.com/${{ env.UPSTREAM_REPOSITORY }}
+            org.opencontainers.image.version=${{ steps.tag.outputs.release_tag }}
+
+      - name: Build and publish Community Edition image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server-ce/Dockerfile
+          platforms: linux/arm64
+          push: true
+          build-args: OVERLEAF_BASE_TAG=${{ env.IMAGE_BASE }}:${{ steps.tag.outputs.release_tag }}
+          tags: ${{ env.IMAGE_CE }}:${{ steps.tag.outputs.release_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.discover.outputs.sha }}
+            org.opencontainers.image.source=https://github.com/${{ env.UPSTREAM_REPOSITORY }}
+            org.opencontainers.image.version=${{ steps.tag.outputs.release_tag }}
+
+      - name: Start MongoDB and Redis and wait for readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create overleaf-smoke
+          docker run -d --name mongo --network overleaf-smoke mongo:8
+          docker run -d --name redis --network overleaf-smoke redis:7
+          for _ in {1..30}; do
+            docker exec mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' | grep -qx 1 && break
+            sleep 5
+          done
+          docker exec mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' | grep -qx 1
+          for _ in {1..30}; do
+            docker exec redis redis-cli ping | grep -qx PONG && break
+            sleep 2
+          done
+          docker exec redis redis-cli ping | grep -qx PONG
+
+      - name: Start application and run smoke tests
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name overleaf-smoke --network overleaf-smoke -p 18080:80 \
+            -e OVERLEAF_MONGO_URL=mongodb://mongo:27017/sharelatex \
+            -e OVERLEAF_REDIS_HOST=redis \
+            "${IMAGE_CE}:${RELEASE_TAG}"
+          for _ in {1..30}; do
+            curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null && break
+            sleep 5
+          done
+          curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null
+          docker exec overleaf-smoke pgrep -f nginx >/dev/null
+          docker exec overleaf-smoke pgrep -f node >/dev/null
+
+      - name: Generate SBOM and preserve source and notices
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-evidence
+          docker pull --platform linux/arm64 "${IMAGE_CE}:${RELEASE_TAG}"
+          docker run --rm -v "$PWD:/src" -v /var/run/docker.sock:/var/run/docker.sock anchore/syft:latest "docker:${IMAGE_CE}:${RELEASE_TAG}" -o spdx-json=/src/release-evidence/sbom.spdx.json
+          git archive --format=tar.gz --prefix="overleaf-${UPSTREAM_SHA}/" "$UPSTREAM_SHA" > release-evidence/source.tar.gz
+          cp LICENSE release-evidence/LICENSE
+          cat > release-evidence/NOTICE-unofficial-fork.txt <<EOF
+          This unofficial ARM64 nightly is derived from Overleaf commit ${UPSTREAM_SHA}.
+          The source and AGPL license are included in this release evidence.
+          Overleaf trademarks and branding remain subject to their applicable terms.
+          No official Docker coordinates are used.
+          EOF
+          sha256sum release-evidence/* > release-evidence/SHA256SUMS
+
+      - name: Publish immutable prerelease
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" release-evidence/* --prerelease \
+            --title "Overleaf ARM64 nightly ${RELEASE_TAG}" \
+            --notes "Exact upstream SHA: ${UPSTREAM_SHA}. Unofficial fork nightly; no official Docker coordinates are used."
+
+      - name: Clean up smoke containers and network
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f overleaf-smoke mongo redis 2>/dev/null || true
+          docker network rm overleaf-smoke 2>/dev/null || true

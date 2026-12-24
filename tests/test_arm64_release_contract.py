@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / ".github/workflows/upstream-sync-arm64-release.yml"
+WORKFLOW = ROOT / ".github/workflows/release-arm64.yml"
 DOC = ROOT / "docs/arm64-release.md"
 CHECKLIST = ROOT / "docs/license-source-offer-checklist.md"
 
@@ -89,4 +89,8 @@ def test_release_docs_state_setup_and_license_obligations():
         assert needle in docs
     for needle in ("agpl", "trademark", "source offer", "unofficial fork", "sbom"):
         assert needle in checklist
-    assert "v${{ needs.discover.outputs.version }}-arm64" in workflow
+    assert 'release_version="${version#v}"' in workflow
+    assert 'release_version: ${{ steps.resolve.outputs.release_version }}' in workflow
+    assert 'RELEASE_VERSION: ${{ needs.discover.outputs.release_version }}' in workflow
+    assert "RELEASE_TAG: v${{ needs.discover.outputs.release_version }}-arm64" in workflow
+    assert "v${{ needs.discover.outputs.version }}-arm64" not in workflow
