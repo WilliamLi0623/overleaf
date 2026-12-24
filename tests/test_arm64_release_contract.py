@@ -72,6 +72,15 @@ def test_workflow_records_sha_runs_smoke_checks_and_publishes_evidence():
     assert "--clobber" not in text
 
 
+def test_sbom_scans_exact_pulled_registry_tag_with_docker_source():
+    text = WORKFLOW.read_text()
+    assert 'docker pull --platform linux/arm64 "${IMAGE_CE}:${RELEASE_TAG}"' in text
+    assert '"docker:${IMAGE_CE}:${RELEASE_TAG}"' in text
+    assert '"oci:${IMAGE_CE}:${RELEASE_TAG}"' not in text
+    assert '"docker:${IMAGE_CE}"' not in text
+    assert "/var/run/docker.sock:/var/run/docker.sock" in text
+
+
 def test_release_docs_state_setup_and_license_obligations():
     workflow = WORKFLOW.read_text()
     docs = DOC.read_text().lower()

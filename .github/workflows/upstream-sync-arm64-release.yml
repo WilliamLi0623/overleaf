@@ -154,7 +154,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-evidence
-          docker run --rm -v "$PWD:/src" anchore/syft:latest "oci:${IMAGE_CE}:${RELEASE_TAG}" -o spdx-json=/src/release-evidence/sbom.spdx.json
+          docker pull --platform linux/arm64 "${IMAGE_CE}:${RELEASE_TAG}"
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD:/src" \
+            anchore/syft:latest "docker:${IMAGE_CE}:${RELEASE_TAG}" \
+            -o spdx-json=/src/release-evidence/sbom.spdx.json
           git archive --format=tar.gz --prefix="overleaf-${UPSTREAM_SHA}/" "$UPSTREAM_SHA" > release-evidence/source.tar.gz
           cp LICENSE release-evidence/LICENSE
           cat > release-evidence/NOTICE-unofficial-fork.txt <<EOF
