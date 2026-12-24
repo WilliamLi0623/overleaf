@@ -102,7 +102,7 @@ jobs:
             echo "An immutable nightly image already exists: ${RELEASE_TAG}" >&2
             exit 1
           fi
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists: ${RELEASE_TAG}" >&2
             exit 1
           fi
@@ -213,7 +213,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "$RELEASE_TAG" release-evidence/* --prerelease \
+          gh release create "$RELEASE_TAG" release-evidence/* --repo "$GITHUB_REPOSITORY" --prerelease \
             --title "Overleaf ARM64 nightly ${RELEASE_TAG}" \
             --notes "Exact upstream SHA: ${UPSTREAM_SHA}. Unofficial fork nightly; no official Docker coordinates are used."
 

@@ -121,7 +121,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists; refusing to replace immutable release." >&2
             exit 1
           fi
@@ -226,7 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -d '' assets < <(find release-evidence -type f -print0 | sort -z)
-          gh release create "$RELEASE_TAG" "${assets[@]}" \
+          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
             --title "Overleaf ${UPSTREAM_TAG} ARM64 (unofficial fork)" \
             --notes "Exact upstream official release tag: ${UPSTREAM_TAG} (${UPSTREAM_SHA}). This is an unofficial fork release; no official Docker coordinates are used."
       - name: Clean up smoke containers and network
