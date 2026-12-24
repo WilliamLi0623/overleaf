@@ -15,8 +15,10 @@ concurrency:
 env:
   UPSTREAM_REPOSITORY: overleaf/overleaf
   UPSTREAM_REF: main
-  IMAGE_BASE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork-base
-  IMAGE_CE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork
+  # GHCR repository names must be lowercase, while github.repository_owner
+  # preserves the account's display-case spelling.
+  IMAGE_BASE: ghcr.io/williamli0623/overleaf-arm64-fork-base
+  IMAGE_CE: ghcr.io/williamli0623/overleaf-arm64-fork
 
 jobs:
   discover:
