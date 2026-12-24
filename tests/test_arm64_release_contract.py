@@ -18,7 +18,29 @@ def test_workflow_has_hourly_trusted_sync_and_arm64_release():
     assert "contents: write" in text
     assert "packages: write" in text
     assert "workflow_dispatch" in text
+    assert "UPSTREAM_REF: main" in text
     assert "pull_request" not in text
+
+
+def test_dispatch_sha_is_passed_as_env_and_validated_before_use():
+    text = WORKFLOW.read_text()
+    assert "REQUESTED_UPSTREAM_SHA: ${{ inputs.upstream_sha }}" in text
+    assert "sha='${{ inputs.upstream_sha }}'" not in text
+    assert '[[ "$REQUESTED_UPSTREAM_SHA" =~ ^[0-9a-fA-F]{40}$ ]]' in text
+    assert 'sha="${REQUESTED_UPSTREAM_SHA,,}"' in text
+
+
+def test_smoke_dependencies_start_before_app_and_cleanup_removes_network():
+    text = WORKFLOW.read_text()
+    mongo_start = text.index("docker run -d --name mongo")
+    redis_start = text.index("docker run -d --name redis")
+    app_start = text.index("docker run -d --name overleaf-smoke")
+    assert mongo_start < app_start
+    assert redis_start < app_start
+    assert "Start dependencies and wait for readiness" in text
+    assert "docker exec mongo mongosh" in text
+    assert "docker exec redis redis-cli ping" in text
+    assert "docker network rm overleaf-smoke" in text
 
 
 def test_workflow_builds_source_derived_images_and_never_uses_official_coordinates():

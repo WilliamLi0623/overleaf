@@ -19,7 +19,7 @@ concurrency:
 
 env:
   UPSTREAM_REPOSITORY: overleaf/overleaf
-  UPSTREAM_REF: master
+  UPSTREAM_REF: main
   IMAGE_NAMESPACE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork
 
 jobs:
@@ -34,10 +34,13 @@ jobs:
       - name: Resolve trusted upstream commit
         id: resolve
         shell: bash
+        env:
+          REQUESTED_UPSTREAM_SHA: ${{ inputs.upstream_sha }}
         run: |
           set -euo pipefail
-          if [[ -n "${{ inputs.upstream_sha }}" ]]; then
-            sha='${{ inputs.upstream_sha }}'
+          if [[ -n "$REQUESTED_UPSTREAM_SHA" ]]; then
+            [[ "$REQUESTED_UPSTREAM_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "workflow_dispatch upstream_sha must be a full 40-character hexadecimal SHA" >&2; exit 1; }
+            sha="${REQUESTED_UPSTREAM_SHA,,}"
           else
             sha="$(git ls-remote "https://github.com/${UPSTREAM_REPOSITORY}.git" "refs/heads/${UPSTREAM_REF}" | cut -f1)"
           fi
@@ -117,23 +120,35 @@ jobs:
             org.opencontainers.image.revision=${{ env.UPSTREAM_SHA }}
             org.opencontainers.image.source=https://github.com/${{ env.UPSTREAM_REPOSITORY }}
             org.opencontainers.image.version=${{ env.UPSTREAM_VERSION }}
-      - name: Start image for smoke tests
+      - name: Start dependencies and wait for readiness
         shell: bash
         run: |
           set -euo pipefail
           docker network create overleaf-smoke
+          docker run -d --name mongo --network overleaf-smoke mongo:8
+          docker run -d --name redis --network overleaf-smoke redis:7
+          for _ in {1..30}; do
+            docker exec mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' | grep -qx 1 && break
+            sleep 5
+          done
+          docker exec mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' | grep -qx 1
+          for _ in {1..30}; do
+            docker exec redis redis-cli ping | grep -qx PONG && break
+            sleep 2
+          done
+          docker exec redis redis-cli ping | grep -qx PONG
+      - name: Start image for smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
           docker run -d --name overleaf-smoke --network overleaf-smoke -p 18080:80 \
             -e OVERLEAF_MONGO_URL=mongodb://mongo:27017/sharelatex \
             -e OVERLEAF_REDIS_HOST=redis \
             "${IMAGE_CE}:${RELEASE_TAG}"
-          docker run -d --name mongo --network overleaf-smoke mongo:8
-          docker run -d --name redis --network overleaf-smoke redis:7
           for _ in {1..30}; do curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null && break; sleep 5; done
           curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null
           docker exec overleaf-smoke pgrep -f nginx >/dev/null
           docker exec overleaf-smoke pgrep -f node >/dev/null
-          docker exec mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' | grep -qx 1
-          docker exec redis redis-cli ping | grep -qx PONG
       - name: Generate SBOM and release evidence
         shell: bash
         run: |
@@ -158,6 +173,9 @@ jobs:
           gh release create "$RELEASE_TAG" release-evidence/* \
             --title "Overleaf ${UPSTREAM_VERSION} ARM64 (unofficial fork)" \
             --notes "Exact upstream SHA: ${UPSTREAM_SHA}. This is an unofficial fork release; no official Docker coordinates are used."
-      - name: Clean up smoke containers
+      - name: Clean up smoke containers and network
         if: always()
-        run: docker rm -f overleaf-smoke mongo redis 2>/dev/null || true
+        shell: bash
+        run: |
+          docker rm -f overleaf-smoke mongo redis 2>/dev/null || true
+          docker network rm overleaf-smoke 2>/dev/null || true
