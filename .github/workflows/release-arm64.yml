@@ -179,6 +179,15 @@ jobs:
             -e OVERLEAF_MONGO_URL=mongodb://mongo:27017/sharelatex \
             -e OVERLEAF_REDIS_HOST=redis \
             "${IMAGE_CE}:${RELEASE_TAG}"
+          dump_smoke_diagnostics() {
+            echo '=== smoke container status ==='
+            docker ps -a --filter name=overleaf-smoke
+            echo '=== smoke container logs ==='
+            docker logs overleaf-smoke || true
+            echo '=== smoke container processes ==='
+            docker exec overleaf-smoke ps aux || true
+          }
+          trap dump_smoke_diagnostics ERR
           for _ in {1..30}; do curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null && break; sleep 5; done
           curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null
           docker exec overleaf-smoke pgrep -f nginx >/dev/null
