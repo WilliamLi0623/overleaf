@@ -1,25 +1,19 @@
-name: Upstream ARM64 release
+name: Upstream ARM64 official release
 
 on:
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
-    inputs:
-      upstream_sha:
-        description: "Exact upstream commit to build (blank uses the default branch tip)"
-        required: false
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: upstream-arm64-release
+  group: upstream-arm64-official-release
   cancel-in-progress: false
 
 env:
   UPSTREAM_REPOSITORY: overleaf/overleaf
-  UPSTREAM_REF: main
   IMAGE_NAMESPACE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork
 
 jobs:
@@ -27,36 +21,42 @@ jobs:
     if: github.repository_owner != ''
     runs-on: ubuntu-24.04
     outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.resolve.outputs.sha }}
-      version: ${{ steps.resolve.outputs.version }}
       release_version: ${{ steps.resolve.outputs.release_version }}
       default_branch: ${{ steps.repo.outputs.default_branch }}
     steps:
-      - name: Resolve trusted upstream commit
+      - name: Resolve latest upstream official release tag
         id: resolve
         shell: bash
-        env:
-          REQUESTED_UPSTREAM_SHA: ${{ inputs.upstream_sha }}
         run: |
           set -euo pipefail
-          if [[ -n "$REQUESTED_UPSTREAM_SHA" ]]; then
-            [[ "$REQUESTED_UPSTREAM_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "workflow_dispatch upstream_sha must be a full 40-character hexadecimal SHA" >&2; exit 1; }
-            sha="${REQUESTED_UPSTREAM_SHA,,}"
-          else
-            sha="$(git ls-remote "https://github.com/${UPSTREAM_REPOSITORY}.git" "refs/heads/${UPSTREAM_REF}" | cut -f1)"
+          repository_url="https://github.com/${UPSTREAM_REPOSITORY}.git"
+          refs="$(git ls-remote --tags "$repository_url" 'refs/tags/v[0-9]*')"
+          tag="$(printf '%s\n' "$refs" \
+            | awk '$2 !~ /\^\{\}$/ { sub("refs/tags/", "", $2); if ($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2 }' \
+            | sort -V | tail -n 1)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Unable to discover an upstream official release tag" >&2
+            exit 1
+          }
+
+          # Annotated tags have a peeled commit ref; lightweight tags only have
+          # the direct ref. Prefer the peeled commit and support both forms.
+          tag_refs="$(git ls-remote "$repository_url" "refs/tags/$tag" "refs/tags/$tag^{}")"
+          sha="$(printf '%s\n' "$tag_refs" | awk -v ref="refs/tags/$tag^{}" '$2 == ref { print $1; exit }')"
+          if [[ -z "$sha" ]]; then
+            sha="$(printf '%s\n' "$tag_refs" | awk -v ref="refs/tags/$tag" '$2 == ref { print $1; exit }')"
           fi
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Unable to resolve a full upstream SHA: $sha" >&2; exit 1; }
-          version="$(git ls-remote --tags --refs "https://github.com/${UPSTREAM_REPOSITORY}.git" \
-            | awk -v sha="$sha" '$1 == sha { sub("refs/tags/", "", $2); print $2; exit }')"
-          if [[ -z "$version" ]]; then
-            version="sha-${sha:0:12}"
-          fi
-          release_version="${version#v}"
-          [[ -n "$release_version" && "$release_version" != v* ]] || { echo "Unable to normalize upstream version: $version" >&2; exit 1; }
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "Unable to resolve release tag $tag to a commit" >&2
+            exit 1
+          }
+          release_version="${tag#v}"
           {
-            echo "sha=$sha"
-            echo "version=$version"
-            echo "release_version=$release_version"
+            printf 'tag=%s\n' "$tag"
+            printf 'sha=%s\n' "$sha"
+            printf 'release_version=%s\n' "$release_version"
           } >> "$GITHUB_OUTPUT"
       - name: Read repository default branch
         id: repo
@@ -73,8 +73,8 @@ jobs:
       contents: write
       packages: write
     env:
+      UPSTREAM_TAG: ${{ needs.discover.outputs.tag }}
       UPSTREAM_SHA: ${{ needs.discover.outputs.sha }}
-      UPSTREAM_VERSION: ${{ needs.discover.outputs.version }}
       RELEASE_VERSION: ${{ needs.discover.outputs.release_version }}
       RELEASE_TAG: v${{ needs.discover.outputs.release_version }}-arm64
       IMAGE_BASE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork-base
@@ -84,14 +84,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "${RUNNER_ARCH:-}" == "ARM64" ]] || { echo "GitHub ARM64 hosted runner unavailable or misconfigured (RUNNER_ARCH=${RUNNER_ARCH:-unset}); refusing QEMU/self-hosted fallback." >&2; exit 1; }
-          grep -qi '^aarch64\|^arm64' /proc/cpuinfo || { echo "Runner does not expose an ARM64 CPU; refusing to build." >&2; exit 1; }
-      - name: Check out exact upstream SHA
+          [[ "${RUNNER_ARCH:-}" == "ARM64" ]] || { echo "GitHub ARM64 hosted runner unavailable or misconfigured (RUNNER_ARCH=${RUNNER_ARCH:-unset}); refusing self-hosted runner fallback." >&2; exit 1; }
+          grep -qi '^aarch64\|^arm64' /proc/cpuinfo || { echo "Runner does not expose an ARM64 CPU; refusing QEMU emulation fallback." >&2; exit 1; }
+      - name: Check out exact upstream official release tag
         uses: actions/checkout@v4
         with:
           repository: ${{ env.UPSTREAM_REPOSITORY }}
-          ref: ${{ env.UPSTREAM_SHA }}
+          ref: ${{ env.UPSTREAM_TAG }}
           fetch-depth: 1
+      - name: Verify checked out tag commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          checked_out_sha="$(git rev-parse HEAD)"
+          [[ "$checked_out_sha" == "$UPSTREAM_SHA" ]] || {
+            echo "Checked out $UPSTREAM_TAG at unexpected commit $checked_out_sha (expected $UPSTREAM_SHA)" >&2
+            exit 1
+          }
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Log in to fork-owned GHCR namespace
@@ -100,7 +109,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build source-derived ARM64 images
+      - name: Refuse to replace an existing immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; refusing to replace immutable release." >&2
+            exit 1
+          fi
+          if docker manifest inspect "${IMAGE_CE}:${RELEASE_TAG}" >/dev/null 2>&1 || docker manifest inspect "${IMAGE_BASE}:${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "An immutable image already exists for $RELEASE_TAG; refusing to overwrite it." >&2
+            exit 1
+          fi
+      - name: Build source-derived ARM64 base image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -111,7 +134,7 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ env.UPSTREAM_SHA }}
             org.opencontainers.image.source=https://github.com/${{ env.UPSTREAM_REPOSITORY }}
-            org.opencontainers.image.version=${{ env.UPSTREAM_VERSION }}
+            org.opencontainers.image.version=${{ env.UPSTREAM_TAG }}
       - name: Build and push Community Edition image
         uses: docker/build-push-action@v6
         with:
@@ -124,8 +147,8 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ env.UPSTREAM_SHA }}
             org.opencontainers.image.source=https://github.com/${{ env.UPSTREAM_REPOSITORY }}
-            org.opencontainers.image.version=${{ env.UPSTREAM_VERSION }}
-      - name: Start dependencies and wait for readiness
+            org.opencontainers.image.version=${{ env.UPSTREAM_TAG }}
+      - name: Start dependencies and smoke test them before the app
         shell: bash
         run: |
           set -euo pipefail
@@ -142,7 +165,7 @@ jobs:
             sleep 2
           done
           docker exec redis redis-cli ping | grep -qx PONG
-      - name: Start image for smoke tests
+      - name: Start application and run smoke tests
         shell: bash
         run: |
           set -euo pipefail
@@ -154,35 +177,36 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null
           docker exec overleaf-smoke pgrep -f nginx >/dev/null
           docker exec overleaf-smoke pgrep -f node >/dev/null
-      - name: Generate SBOM and release evidence
+      - name: Generate SBOM, source, licenses, and checksums
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p release-evidence
+          mkdir -p release-evidence/licenses
           docker pull --platform linux/arm64 "${IMAGE_CE}:${RELEASE_TAG}"
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
             -v "$PWD:/src" \
             anchore/syft:latest "docker:${IMAGE_CE}:${RELEASE_TAG}" \
             -o spdx-json=/src/release-evidence/sbom.spdx.json
-          git archive --format=tar.gz --prefix="overleaf-${UPSTREAM_SHA}/" "$UPSTREAM_SHA" > release-evidence/source.tar.gz
+          git archive --format=tar.gz --prefix="overleaf-${UPSTREAM_TAG}/" "$UPSTREAM_TAG" > release-evidence/source.tar.gz
+          find . -maxdepth 2 -type f \( -iname 'license*' -o -iname 'notice*' \) -exec cp --parents '{}' release-evidence/licenses/ \;
           cp LICENSE release-evidence/LICENSE
           cat > release-evidence/NOTICE-unofficial-fork.txt <<EOF
-          This is an unofficial ARM64 fork build derived from Overleaf commit ${UPSTREAM_SHA}.
+          This is an unofficial ARM64 fork build derived from Overleaf official release ${UPSTREAM_TAG} (${UPSTREAM_SHA}).
           It is not an official Overleaf image and is not published under official Docker coordinates.
           Overleaf trademarks and branding remain subject to their applicable terms.
           EOF
-          sha256sum release-evidence/* > release-evidence/SHA256SUMS
+          find release-evidence -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > release-evidence/SHA256SUMS
       - name: Publish immutable GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 && { echo "Release $RELEASE_TAG already exists; refusing to replace immutable release." >&2; exit 1; } || true
-          gh release create "$RELEASE_TAG" release-evidence/* \
-            --title "Overleaf ${UPSTREAM_VERSION} ARM64 (unofficial fork)" \
-            --notes "Exact upstream SHA: ${UPSTREAM_SHA}. This is an unofficial fork release; no official Docker coordinates are used."
+          mapfile -d '' assets < <(find release-evidence -type f -print0 | sort -z)
+          gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --title "Overleaf ${UPSTREAM_TAG} ARM64 (unofficial fork)" \
+            --notes "Exact upstream official release tag: ${UPSTREAM_TAG} (${UPSTREAM_SHA}). This is an unofficial fork release; no official Docker coordinates are used."
       - name: Clean up smoke containers and network
         if: always()
         shell: bash

@@ -1,12 +1,12 @@
 # Unofficial ARM64 releases
 
-This fork publishes an automated, hourly ARM64 build of the upstream Overleaf Community Edition source. The workflow is `.github/workflows/release-arm64.yml`.
+This fork publishes an automated, hourly ARM64 build of the latest upstream Overleaf Community Edition **official release**. The workflow is `.github/workflows/release-arm64.yml`; it also supports `workflow_dispatch` for an on-demand run.
 
 ## Runner and trust boundary
 
 Builds run only on GitHub's documented public ARM64 hosted runner label, `ubuntu-24.04-arm`. The job verifies `RUNNER_ARCH=ARM64` and the CPU architecture before doing any build work. If GitHub cannot provision that label, or the runner is not ARM64, the job fails clearly. It does not silently use a self-hosted runner, QEMU emulation, or another architecture.
 
-The scheduled workflow resolves an exact upstream commit SHA, then checks out that SHA rather than a moving tree. Release jobs run only when the workflow is executing on the repository's current default branch. A manual dispatch can name an exact 40-character SHA, but it still must run from the trusted default branch. Pull requests are intentionally not release triggers, and no untrusted branch is allowed to publish a release.
+The scheduled or manually dispatched workflow discovers the latest upstream official semantic release tag, handling both lightweight and annotated tags, resolves it to an exact commit SHA, and checks out that tag. Release jobs run only when the workflow is executing on the repository's current default branch. Pull requests are intentionally not release triggers, and no untrusted branch is allowed to publish a release. The independent `.github/workflows/nightly-arm64.yml` workflow continues to track the moving upstream default branch and is not used for official releases.
 
 ## Outputs and immutability
 
@@ -17,7 +17,7 @@ Images are published only under this fork's GHCR namespace:
 
 The workflow never publishes official Overleaf or `sharelatex` coordinates. The release tag is derived from the exact upstream version and ARM64 suffix. Tags and releases are immutable: existing GitHub releases are detected and cause failure; the workflow never clobbers or replaces an existing release.
 
-Each release includes a source archive, SPDX SBOM, license copy, unofficial-fork/trademark notice, and SHA-256 manifest. Smoke tests exercise `/login`, nginx and Node processes, MongoDB `mongosh`, and Redis `redis-cli` before release publication.
+Each release includes the exact source archive, SPDX SBOM, repository license and notice files, unofficial-fork/trademark notice, and SHA-256 manifest. Smoke tests verify MongoDB `mongosh` and Redis `redis-cli` readiness before starting the application, then exercise `/login`, nginx, and Node processes before release publication. The workflow refuses to overwrite an existing release or image tag.
 
 ## Repository setup
 

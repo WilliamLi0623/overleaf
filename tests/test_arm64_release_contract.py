@@ -18,16 +18,21 @@ def test_workflow_has_hourly_trusted_sync_and_arm64_release():
     assert "contents: write" in text
     assert "packages: write" in text
     assert "workflow_dispatch" in text
-    assert "UPSTREAM_REF: main" in text
+    assert "UPSTREAM_REPOSITORY: overleaf/overleaf" in text
     assert "pull_request" not in text
 
 
-def test_dispatch_sha_is_passed_as_env_and_validated_before_use():
+def test_workflow_discovers_latest_official_lightweight_or_annotated_release_tag():
     text = WORKFLOW.read_text()
-    assert "REQUESTED_UPSTREAM_SHA: ${{ inputs.upstream_sha }}" in text
-    assert "sha='${{ inputs.upstream_sha }}'" not in text
-    assert '[[ "$REQUESTED_UPSTREAM_SHA" =~ ^[0-9a-fA-F]{40}$ ]]' in text
-    assert 'sha="${REQUESTED_UPSTREAM_SHA,,}"' in text
+    assert "latest upstream official release tag" in text
+    assert "git ls-remote --tags" in text
+    assert "sort -V | tail -n 1" in text
+    assert "refs/tags/$tag^{}" in text
+    assert "refs/tags/$tag" in text
+    assert 'release_version="${tag#v}"' in text
+    assert "UPSTREAM_TAG" in text
+    assert "ref: ${{ env.UPSTREAM_TAG }}" in text
+    assert "Verify checked out tag commit" in text
 
 
 def test_smoke_dependencies_start_before_app_and_cleanup_removes_network():
@@ -37,7 +42,7 @@ def test_smoke_dependencies_start_before_app_and_cleanup_removes_network():
     app_start = text.index("docker run -d --name overleaf-smoke")
     assert mongo_start < app_start
     assert redis_start < app_start
-    assert "Start dependencies and wait for readiness" in text
+    assert "Start dependencies and smoke test them before the app" in text
     assert "docker exec mongo mongosh" in text
     assert "docker exec redis redis-cli ping" in text
     assert "docker network rm overleaf-smoke" in text
@@ -61,6 +66,7 @@ def test_workflow_records_sha_runs_smoke_checks_and_publishes_evidence():
         "syft",
         "source.tar.gz",
         "license",
+        "licenses",
         "trademark",
         "unofficial fork",
         "/login",
@@ -89,7 +95,7 @@ def test_release_docs_state_setup_and_license_obligations():
         assert needle in docs
     for needle in ("agpl", "trademark", "source offer", "unofficial fork", "sbom"):
         assert needle in checklist
-    assert 'release_version="${version#v}"' in workflow
+    assert 'release_version="${tag#v}"' in workflow
     assert 'release_version: ${{ steps.resolve.outputs.release_version }}' in workflow
     assert 'RELEASE_VERSION: ${{ needs.discover.outputs.release_version }}' in workflow
     assert "RELEASE_TAG: v${{ needs.discover.outputs.release_version }}-arm64" in workflow
