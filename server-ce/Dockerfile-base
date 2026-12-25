@@ -76,6 +76,9 @@ RUN mkdir /install-tl-unx \
       synctex \
       etoolbox \
       xetex \
+# silence.sty (CTAN package "silence") is not in scheme-basic; documents that
+# load it fail with "File `silence.sty' not found".
+      silence \
 &&  tlmgr path add \
 &&  rm -rf /install-tl-unx
 

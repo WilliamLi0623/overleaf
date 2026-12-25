@@ -1,8 +1,10 @@
+import re
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release-arm64.yml"
+BASE_DOCKERFILE = ROOT / "server-ce/Dockerfile-base"
 DOC = ROOT / "docs/arm64-release.md"
 CHECKLIST = ROOT / "docs/license-source-offer-checklist.md"
 
@@ -85,6 +87,25 @@ def test_sbom_scans_exact_pulled_registry_tag_with_docker_source():
     assert '"oci:${IMAGE_CE}:${RELEASE_TAG}"' not in text
     assert '"docker:${IMAGE_CE}"' not in text
     assert "/var/run/docker.sock:/var/run/docker.sock" in text
+
+
+def test_base_image_preinstalls_latex_packages_used_by_common_documents():
+    base = BASE_DOCKERFILE.read_text()
+    # silence.sty ships in the CTAN "silence" package, which the scheme-basic
+    # TeX Live install does not include. Without it, documents that load
+    # \usepackage{silence} fail with "File `silence.sty' not found".
+    tlmgr_block = base[base.index("tlmgr install"):base.index("tlmgr path add")]
+    installed = set(re.findall(r"^\s+([A-Za-z0-9_-]+)\s*\\?$", tlmgr_block, re.MULTILINE))
+    assert {"latexmk", "silence"} <= installed
+
+
+def test_workflow_compile_smoke_test_uses_silence_package():
+    text = WORKFLOW.read_text()
+    assert "Compile smoke test" in text
+    assert "kpsewhich silence.sty" in text
+    assert "\\usepackage{silence}" in text
+    assert "pdflatex" in text
+    assert "-halt-on-error" in text
 
 
 def test_release_docs_state_setup_and_license_obligations():
