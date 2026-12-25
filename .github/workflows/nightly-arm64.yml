@@ -179,11 +179,16 @@ jobs:
             docker exec overleaf-smoke ps aux || true
           }
           trap dump_smoke_diagnostics ERR
+          # The contract is the login page itself: exactly HTTP 200. Redirects
+          # (including Access/SSO-style 3xx) are not healthy and must fail here.
+          login_status() {
+            curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/login || true
+          }
           for _ in {1..30}; do
-            curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null && break
+            [[ "$(login_status)" == "200" ]] && break
             sleep 5
           done
-          curl --fail --silent --show-error http://127.0.0.1:18080/login >/dev/null
+          [[ "$(login_status)" == "200" ]]
           docker exec overleaf-smoke pgrep -f nginx >/dev/null
           docker exec overleaf-smoke pgrep -f node >/dev/null
 
