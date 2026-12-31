@@ -121,3 +121,30 @@ def test_release_docs_state_setup_and_license_obligations():
     assert 'RELEASE_VERSION: ${{ needs.discover.outputs.release_version }}' in workflow
     assert "RELEASE_TAG: v${{ needs.discover.outputs.release_version }}-arm64" in workflow
     assert "v${{ needs.discover.outputs.version }}-arm64" not in workflow
+
+
+def test_ghcr_image_coordinates_are_strictly_lowercase():
+    nightly = (ROOT / ".github/workflows/nightly-arm64.yml").read_text()
+    release = WORKFLOW.read_text()
+    for name, text in (("nightly-arm64.yml", nightly), ("release-arm64.yml", release)):
+        assert "ghcr.io/${{ github.repository_owner }}" not in text, name
+        coords = re.findall(r"ghcr\.io/[^\s'\"]+", text)
+        assert coords, f"no ghcr.io coordinates found in {name}"
+        for coord in coords:
+            assert coord == coord.lower(), f"non-lowercase GHCR coordinate in {name}: {coord}"
+
+
+def test_nightly_workflow_skips_already_published_upstream_sha_unless_forced():
+    nightly = (ROOT / ".github/workflows/nightly-arm64.yml").read_text()
+    assert "should_build" in nightly
+    assert "if: needs.discover.outputs.should_build == 'true'" in nightly
+    assert "FORCE_BUILD" in nightly
+    assert "inputs.force" in nightly
+
+
+def test_release_workflow_checks_eligibility_before_arm64_build():
+    release = WORKFLOW.read_text()
+    assert "Check release eligibility" in release
+    assert "needs.discover.outputs.should_build == 'true'" in release
+    assert "server-ce/Dockerfile-base" in release
+

@@ -27,6 +27,7 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       release_version: ${{ steps.resolve.outputs.release_version }}
       default_branch: ${{ steps.repo.outputs.default_branch }}
+      should_build: ${{ steps.eligibility.outputs.should_build }}
     steps:
       - name: Resolve latest upstream official release tag
         id: resolve
@@ -65,10 +66,54 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo "default_branch=$(gh repo view "$GITHUB_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)" >> "$GITHUB_OUTPUT"
+      - name: Check release eligibility
+        id: eligibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.resolve.outputs.tag }}
+          UPSTREAM_SHA: ${{ steps.resolve.outputs.sha }}
+          RELEASE_TAG: v${{ steps.resolve.outputs.release_version }}-arm64
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; skipping ARM64 release build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          check_upstream_file() {
+            local path="$1"
+            local out rc=0
+            out="$(gh api "repos/${UPSTREAM_REPOSITORY}/contents/${path}?ref=${UPSTREAM_SHA}" 2>&1)" || rc=$?
+            if [[ "$rc" -eq 0 ]]; then
+              return 0
+            fi
+            if printf '%s' "$out" | grep -q "HTTP 404"; then
+              return 2
+            fi
+            echo "Unexpected error checking ${path} at ${UPSTREAM_TAG} (${UPSTREAM_SHA}): ${out}" >&2
+            return 1
+          }
+
+          for required_file in server-ce/Dockerfile-base server-ce/Dockerfile; do
+            rc=0
+            check_upstream_file "$required_file" || rc=$?
+            if [[ "$rc" -eq 2 ]]; then
+              echo "Upstream tag ${UPSTREAM_TAG} (${UPSTREAM_SHA}) does not contain ${required_file}; skipping incompatible legacy tag."
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            elif [[ "$rc" -ne 0 ]]; then
+              exit "$rc"
+            fi
+          done
+
+          echo "Upstream tag ${UPSTREAM_TAG} (${UPSTREAM_SHA}) is eligible for release ${RELEASE_TAG}."
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
 
   build-and-release:
     needs: discover
-    if: github.ref_name == needs.discover.outputs.default_branch && github.ref_type == 'branch'
+    if: github.ref_name == needs.discover.outputs.default_branch && github.ref_type == 'branch' && needs.discover.outputs.should_build == 'true'
     # GitHub-hosted public ARM64 runner label. There is intentionally no fallback.
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -79,8 +124,8 @@ jobs:
       UPSTREAM_SHA: ${{ needs.discover.outputs.sha }}
       RELEASE_VERSION: ${{ needs.discover.outputs.release_version }}
       RELEASE_TAG: v${{ needs.discover.outputs.release_version }}-arm64
-      IMAGE_BASE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork-base
-      IMAGE_CE: ghcr.io/${{ github.repository_owner }}/overleaf-arm64-fork
+      IMAGE_BASE: ghcr.io/williamli0623/overleaf-arm64-fork-base
+      IMAGE_CE: ghcr.io/williamli0623/overleaf-arm64-fork
     steps:
       - name: Fail clearly unless this is a GitHub-hosted ARM64 runner
         shell: bash
